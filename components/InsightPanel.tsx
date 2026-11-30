@@ -1,5 +1,5 @@
 'use client';
-import { useState, useRef, useEffect, useMemo } from 'react';
+import { useState, useRef, useEffect, useMemo, type CSSProperties } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { streamAI, type AIError } from '@/lib/ai';
 import { pushShareCard } from '@/lib/mini-bridge';
@@ -7,7 +7,7 @@ import {
   chartKey, qnaCanAsk, qnaUnlocked, recordQnaAsk, markQnaUnlocked, unlockByShare,
   QNA_FREE_LIMIT, qnaUsed, isMember, unlockBy, refreshMember,
   openAdUnlock, confirmPendingAdUnlock, sharePanelEnabled, fetchUnlockStatus,
-  onPageVisible, watchUnlock,
+  onPageVisible, watchUnlock, keyOrderVariant,
 } from '@/lib/unlock';
 import { openPaySheet, openSharePanel, miniToast } from '@/lib/mini-bridge';
 import ShareGuideTip from './ShareGuideTip';
@@ -99,6 +99,15 @@ function AiContent({ text, streaming }: { text: string; streaming?: boolean }) {
   );
 }
 
+/** 次位胶囊（分享解锁 / 光影解锁）同款样式：两枚除文字完全一致，随机换位
+ *  比出来的才是位置的效果（docs/11 §4.1 2026-11-30 拍板） */
+const KEY_PILL_CLS = 'flex-1 py-2 rounded-lg text-[11px] font-semibold';
+const KEY_PILL_STYLE: CSSProperties = {
+  background: 'transparent', cursor: 'pointer',
+  border: '1px solid rgba(212,168,67,0.5)', color: 'var(--t-gold)',
+  letterSpacing: '0.08em',
+};
+
 export default function InsightPanel({ chart, selectedPalace, selectedSiHua, initialMessages }: InsightPanelProps) {
   const [messages, setMessages] = useState<Message[]>(initialMessages ?? []);
   const [input, setInput] = useState('');
@@ -106,6 +115,8 @@ export default function InsightPanel({ chart, selectedPalace, selectedSiHua, ini
   const [activeTopic, setActiveTopic] = useState<string>('overview');
   // v2 问答限额（docs/09 §4）：每盘免费 5 问，按盘 id（起盘 uuid）记本地；撞墙出「分享解锁」
   const cKey = useMemo(() => chartKey(chart), [chart]);
+  // 分享/光影两枚胶囊谁在左：每盘掷一次、恒定（lib/unlock keyOrderVariant）
+  const keyOrder = keyOrderVariant('qna_extra', cKey);
   const [walled, setWalled] = useState(false);
   // 墙条 DOM：撞墙时滚进视野（sendMessage 的撞墙分支用）
   const wallRef = useRef<HTMLDivElement | null>(null);
@@ -311,8 +322,9 @@ ${selectedSiHua.starName}化${selectedSiHua.siHua}落在【${palaceName}】，�
       setHasPendingAsk(true);
       setWalled(true);
       // 数据事件面（docs/11 §1）：墙曝光每盘一记（reportEventOnce 幂等），撞墙率
-      // = qna_wall / interpret_done 的 session——转化看台账 qna_extra 行
-      reportEventOnce('qna_wall', cKey, { asked: qnaUsed(cKey) });
+      // = qna_wall / interpret_done 的 session——转化看台账 qna_extra 行；payload
+      // 带胶囊左右变体 order，台账按 (uid, chart_key) 关联即得两个位置的转化
+      reportEventOnce('qna_wall', cKey, { asked: qnaUsed(cKey), order: keyOrder });
       // 不静默：点了没反应最伤信任——墙条就在输入框上方，滚进视野让用户看到
       // 「为什么没动静」（本页无 toast 基建，滚动是贴现有交互的最小实现）
       requestAnimationFrame(() => wallRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
@@ -509,48 +521,47 @@ ${selectedSiHua.starName}化${selectedSiHua.siHua}落在【${palaceName}】，�
             }}
           >
             <div className="text-[11px] mb-2" style={{ color: 'var(--t-text)', lineHeight: 1.7 }}>
-              这张盘的 {QNA_FREE_LIMIT} 次免费解读已经用完。分享给朋友，<b>这张盘</b>的解读就不限次数了——
-              <span style={{ color: 'var(--t-faint)' }}>或开通会员处处不限，或看段光影同样解锁。</span>
+              这张盘的 {QNA_FREE_LIMIT} 次免费解读已经用完。开通会员处处不限，
+              <span style={{ color: 'var(--t-faint)' }}>或分享一次、看段光影，<b>这张盘</b>的解读同样不限次数。</span>
             </div>
             {hasPendingAsk && (
               <div className="text-[10px] mb-2" style={{ color: 'var(--t-gold)', opacity: 0.85 }}>
                 ✦ 你刚才的问题已留着，解锁后自动接着解读
               </div>
             )}
-            <div className="flex gap-2">
-              <button
-                onClick={shareUnlock}
-                className="flex-1 py-2 rounded-lg text-[11px] font-semibold transition-all"
-                style={{
-                  background: 'var(--vip-grad)',
-                  color: 'white', letterSpacing: '0.08em',
-                  cursor: 'pointer',
-                }}
-              >
-                ✦ 分享解锁 · 本盘不限次
-              </button>
-              <button
-                onClick={() => openPaySheet('member')}
-                className="flex-1 py-2 rounded-lg text-[11px] font-semibold"
-                style={{
-                  background: 'transparent', cursor: 'pointer',
-                  border: '1px solid rgba(212,168,67,0.5)', color: 'var(--t-gold)',
-                  letterSpacing: '0.08em',
-                }}
-              >
-                ✦ 会员解锁 · 处处不限
-              </button>
+            {/* 锁面三层（2026-11-30 拍板，docs/11 §4.1）：会员通栏实底居首；分享与
+                光影两枚同款金边胶囊并列次行，左右按 keyOrder 每盘掷一次；「先不问」
+                文字链垫底 */}
+            <button
+              onClick={() => openPaySheet('member')}
+              className="w-full py-2 rounded-lg text-[11px] font-semibold transition-all"
+              style={{
+                background: 'var(--vip-grad)',
+                color: 'white', letterSpacing: '0.08em',
+                cursor: 'pointer',
+              }}
+            >
+              ✦ 会员解锁 · 处处不限
+            </button>
+            <div className="flex gap-2 mt-2">
+              {(keyOrder === 'share_first' ? ['share', 'ad'] : ['ad', 'share']).map((k) => (
+                k === 'share' ? (
+                  <button key="share" onClick={shareUnlock} className={KEY_PILL_CLS} style={KEY_PILL_STYLE}>
+                    ✦ 分享解锁 · 本盘不限次
+                  </button>
+                ) : (
+                  <button
+                    key="ad"
+                    onClick={() => openAdUnlock('qna_extra', cKey)}
+                    className={KEY_PILL_CLS}
+                    style={KEY_PILL_STYLE}
+                  >
+                    ✦ 光影解锁 · 本盘不限次
+                  </button>
+                )
+              ))}
             </div>
             <div className="flex gap-2 mt-2" style={{ justifyContent: 'center' }}>
-              <button
-                onClick={() => openAdUnlock('qna_extra', cKey)}
-                className="text-[11px] underline underline-offset-2"
-                style={{ color: 'var(--t-faint)', background: 'transparent',
-                  border: 'none', cursor: 'pointer', padding: '2px 6px' }}
-              >
-                或看段光影 · 同样解锁
-              </button>
-              <span style={{ color: 'var(--t-faint)', fontSize: 11, alignSelf: 'center' }}>·</span>
               <button
                 onClick={() => { pendingAskRef.current = null; setHasPendingAsk(false); setWalled(false); }}
                 className="text-[11px] underline underline-offset-2"

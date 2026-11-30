@@ -294,6 +294,28 @@ export async function fetchUnlockStatus(kind: UnlockKind, key: string): Promise<
   } catch { return false; /* 弱网按未解锁处理（锁保留，可再试） */ }
 }
 
+// ─── 分享/光影 胶囊顺序（锁面层级，docs/11 §4.1 2026-11-30 拍板）────────────
+
+/** 两枚次位胶囊谁在左：share_first = 分享左/光影右，ad_first = 光影左/分享右 */
+export type KeyOrderVariant = 'share_first' | 'ad_first';
+
+/** 每盘按锁种类掷一次、此后恒定（确定性 hash，不依赖存储）。不做「每次渲染
+ *  随机」：墙曝光事件每盘只报一次，墙每次重现若重掷，曝光记的变体与用户最后
+ *  点的那枚对不上，位置归因就脏了。重起盘是新盘 id，自然重新分桶（与锁本身的
+ *  减压阀语义一致）。变体随墙曝光 payload.order 上报，事后按 (uid, chart_key)
+ *  关联解锁台账（source=share/ad）比较两个位置的转化——非严格 A/B（重起盘可
+ *  重新分桶、同一人多盘重复计入），只作方向性参考。 */
+export function keyOrderVariant(kind: UnlockKind, key: string): KeyOrderVariant {
+  const src = `${kind}:${key}`;
+  let h = 0x811c9dc5; // FNV-1a 32 位
+  for (let i = 0; i < src.length; i++) {
+    h ^= src.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  // 高低半字折叠后取末位：盘 id 是随机 UUID，两变体约各半
+  return ((h ^ (h >>> 16)) & 1) === 0 ? 'share_first' : 'ad_first';
+}
+
 // ─── localStorage 卫生（docs/11 §3.2）──────────────────────
 
 /** 最近盘 id 环形数组（上限 10）：清理时的保留白名单。起盘时 touch 进列。 */

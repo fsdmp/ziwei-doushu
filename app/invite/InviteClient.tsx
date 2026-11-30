@@ -26,6 +26,7 @@ import {
   qnaCanAsk, qnaUnlocked, qnaUsed, recordQnaAsk, markQnaUnlocked,
   unlockBy, unlockByShare, isMember, refreshMember,
   openAdUnlock, confirmPendingAdUnlock, sharePanelEnabled, fetchUnlockStatus,
+  keyOrderVariant,
 } from '@/lib/unlock';
 import { pushShareCard, openSharePanel, openPaySheet, miniToast } from '@/lib/mini-bridge';
 import { reportEventOnce } from '@/lib/events';
@@ -44,6 +45,15 @@ const QUICK_QUESTIONS = [
 
 /** 服务端 errx.CodeInviteViewLocked：非会员回看已回应邀请超出 24h 窗 */
 const INVITE_VIEW_LOCKED = 42903;
+
+/** 锁面次位胶囊（分享解锁 / 光影解锁）同款样式：两枚除文字完全一致，随机换位
+ *  比出来的才是位置的效果（docs/11 §4.1 2026-11-30 拍板；InsightPanel 同款） */
+const keyPillStyle: React.CSSProperties = {
+  flex: 1, padding: '10px', borderRadius: '10px',
+  background: 'transparent', border: '1px solid rgba(212,168,67,0.5)',
+  color: 'var(--ac)', fontSize: '12px', fontWeight: 600,
+  letterSpacing: '0.08em', cursor: 'pointer',
+};
 
 type Stage =
   | { k: 'loading' }                                                     // 拉卡面/结果
@@ -285,7 +295,8 @@ export default function InviteClient() {
       pendingAskRef.current = q;
       setHasPendingAsk(true);
       setWalled(true);
-      reportEventOnce('qna_wall', stage.hKey, { asked: qnaUsed(stage.hKey) });
+      // payload 带胶囊左右变体 order，台账按 (uid, chart_key) 关联即得两个位置的转化
+      reportEventOnce('qna_wall', stage.hKey, { asked: qnaUsed(stage.hKey), order: keyOrderVariant('qna_heming', stage.hKey) });
       // 墙条就在输入框上方，滚进视野让用户看到「为什么没动静」
       requestAnimationFrame(() => wallRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
       return;
@@ -377,6 +388,10 @@ export default function InviteClient() {
       }}
     >起一张我自己的盘</button>
   );
+
+  // 分享/光影两枚胶囊谁在左：每盘掷一次、恒定（lib/unlock keyOrderVariant）；
+  // 墙只在结果页出，其余 stage 不渲染墙、兜底值无影响
+  const keyOrder = stage.k === 'result' ? keyOrderVariant('qna_heming', stage.hKey) : 'share_first';
 
   return (
     <div style={{ minHeight: '100vh', background: 'var(--bg-0)' }}>
@@ -630,39 +645,42 @@ export default function InviteClient() {
                       background: 'var(--vip-bg)', border: '1px solid var(--vip-bdr)',
                     }}>
                       <p style={{ fontSize: '12px', color: 'var(--tx-1)', lineHeight: 1.8, margin: `0 0 ${hasPendingAsk ? 6 : 12}px` }}>
-                        这次合盘的 {QNA_FREE_LIMIT} 次免费追问已经用完。分享给朋友，<b>这次合盘</b>的追问就不限次数了——
-                        <span style={{ color: 'var(--tx-3)' }}>或开通会员处处不限，或看段光影同样解锁。</span>
+                        这次合盘的 {QNA_FREE_LIMIT} 次免费追问已经用完。开通会员处处不限，
+                        <span style={{ color: 'var(--tx-3)' }}>或分享一次、看段光影，<b>这次合盘</b>的追问同样不限次数。</span>
                       </p>
                       {hasPendingAsk && (
                         <p style={{ fontSize: '11px', color: 'var(--ac)', opacity: 0.85, margin: '0 0 12px' }}>
                           ✦ 你刚才的问题已留着，解锁后自动接着解读
                         </p>
                       )}
-                      <div style={{ display: 'flex', gap: '8px' }}>
-                        <button onClick={shareUnlock} style={{
-                          flex: 1, padding: '10px', borderRadius: '10px', border: 'none',
-                          background: 'var(--vip-grad)', color: 'white',
-                          fontSize: '12px', fontWeight: 600, letterSpacing: '0.08em', cursor: 'pointer',
-                        }}>
-                          ✦ 分享解锁 · 本次合盘不限次
-                        </button>
-                        <button onClick={() => openPaySheet('member')} style={{
-                          flex: 1, padding: '10px', borderRadius: '10px',
-                          background: 'transparent', border: '1px solid rgba(212,168,67,0.5)',
-                          color: 'var(--ac)', fontSize: '12px', fontWeight: 600,
-                          letterSpacing: '0.08em', cursor: 'pointer',
-                        }}>
-                          ✦ 会员解锁 · 处处不限
-                        </button>
+                      {/* 锁面三层（2026-11-30 拍板，docs/11 §4.1）：会员通栏实底居首；分享与
+                          光影两枚同款金边胶囊并列次行，左右按 keyOrder 每盘掷一次；
+                          「先不问」文字链垫底 */}
+                      <button onClick={() => openPaySheet('member')} style={{
+                        display: 'block', width: '100%', padding: '10px', borderRadius: '10px', border: 'none',
+                        background: 'var(--vip-grad)', color: 'white',
+                        fontSize: '12px', fontWeight: 600, letterSpacing: '0.08em', cursor: 'pointer',
+                      }}>
+                        ✦ 会员解锁 · 处处不限
+                      </button>
+                      <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
+                        {(keyOrder === 'share_first' ? ['share', 'ad'] : ['ad', 'share']).map((k) => (
+                          k === 'share' ? (
+                            <button key="share" onClick={shareUnlock} style={keyPillStyle}>
+                              ✦ 分享解锁 · 本次合盘不限次
+                            </button>
+                          ) : (
+                            <button
+                              key="ad"
+                              onClick={() => { if (stage.k === 'result') openAdUnlock('qna_heming', stage.hKey); }}
+                              style={keyPillStyle}
+                            >
+                              ✦ 光影解锁 · 本次合盘不限次
+                            </button>
+                          )
+                        ))}
                       </div>
                       <div style={{ display: 'flex', gap: '8px', justifyContent: 'center', marginTop: '10px' }}>
-                        <button
-                          onClick={() => { if (stage.k === 'result') openAdUnlock('qna_heming', stage.hKey); }}
-                          style={{ fontSize: '11px', color: 'var(--tx-3)', background: 'transparent', border: 'none', cursor: 'pointer', padding: '2px 6px', textDecoration: 'underline', textUnderlineOffset: 2 }}
-                        >
-                          或看段光影 · 同样解锁
-                        </button>
-                        <span style={{ color: 'var(--tx-3)', fontSize: 11, alignSelf: 'center' }}>·</span>
                         <button
                           onClick={() => { pendingAskRef.current = null; setHasPendingAsk(false); setWalled(false); }}
                           style={{ fontSize: '11px', color: 'var(--tx-3)', background: 'transparent', border: 'none', cursor: 'pointer', padding: '2px 6px', textDecoration: 'underline', textUnderlineOffset: 2 }}

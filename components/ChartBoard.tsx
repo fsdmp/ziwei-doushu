@@ -1,5 +1,5 @@
 'use client';
-import { useState, useMemo, useEffect, useRef } from 'react';
+import { useState, useMemo, useEffect, useRef, type CSSProperties } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { ZiweiChart, Palace, Star } from '@/lib/ziwei/types';
 import { BRANCHES, STEMS } from '@/lib/ziwei/constants';
@@ -7,7 +7,7 @@ import { Solar } from 'lunar-javascript';
 import {
   chartKey, liunianUnlocked, markLiunianUnlocked, unlockByShare,
   isMember, unlockBy, refreshMember, openAdUnlock, confirmPendingAdUnlock,
-  sharePanelEnabled, fetchUnlockStatus, onPageVisible, watchUnlock,
+  sharePanelEnabled, fetchUnlockStatus, onPageVisible, watchUnlock, keyOrderVariant,
 } from '@/lib/unlock';
 import { reportEventOnce } from '@/lib/events';
 import { pushShareCard, openPaySheet, openSharePanel, miniToast } from '@/lib/mini-bridge';
@@ -64,6 +64,15 @@ function getSanFangSiZheng(branch: number): [number, number, number, number] {
 
 const ANIMATION_ORDER = [5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 4];
 
+/** 次位胶囊（分享解锁 / 光影解锁）同款样式：两枚除文字完全一致，随机换位
+ *  比出来的才是位置的效果（docs/11 §4.1 2026-11-30 拍板；InsightPanel 同款） */
+const KEY_PILL_CLS = 'flex-1 py-2 rounded-lg text-[11px] font-semibold';
+const KEY_PILL_STYLE: CSSProperties = {
+  background: 'transparent', cursor: 'pointer',
+  border: '1px solid rgba(212,168,67,0.5)', color: 'var(--t-gold)',
+  letterSpacing: '0.08em',
+};
+
 export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHuaClick, instant }: ChartBoardProps) {
   const [selectedBranch, setSelectedBranch] = useState<number | null>(null);
   const [timeView, setTimeView] = useState<TimeView>('mingpan');
@@ -73,6 +82,8 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
   // 全部年份。解锁按盘 id（起盘 uuid）记本地——重起盘即重新上锁（2026-11-05 拍板），
   // server 只落台账。
   const cKey = useMemo(() => chartKey(chart), [chart]);
+  // 分享/光影两枚胶囊谁在左：每盘掷一次、恒定（lib/unlock keyOrderVariant）
+  const keyOrder = keyOrderVariant('liunian_all', cKey);
   const [liunianLocked, setLiunianLocked] = useState(() => !liunianUnlocked(cKey));
   // 会员钥匙（docs/11 §5）：member 短路让流年直接放行——落台账 source=member
   //（幂等；首把钥匙 share 先到则不被覆盖）。
@@ -129,8 +140,9 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
   const handleYearChange = (year: number) => {
     if (year !== new Date().getFullYear() && liunianLocked) {
       setUnlockAsk(year); // 锁面：拦截切换，弹解锁钩子
-      // 数据事件面（docs/11 §1）：锁面曝光每盘一记，流年漏斗的曝光分母
-      reportEventOnce('liunian_wall', cKey, { year });
+      // 数据事件面（docs/11 §1）：锁面曝光每盘一记，流年漏斗的曝光分母；payload
+      // 带胶囊左右变体 order，台账按 (uid, chart_key) 关联即得两个位置的转化
+      reportEventOnce('liunian_wall', cKey, { year, order: keyOrder });
       return;
     }
     setLiunianYear(year);
@@ -237,56 +249,54 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
               解锁 {unlockAsk} 年的你
             </div>
             <div className="text-[10px] mb-2.5" style={{ color: 'var(--t-text2)', lineHeight: 1.7 }}>
-              那一年的流年四化、宫位联动与运势走向。分享一次，<b>这张盘</b>的过去与未来年份全部打开——
-              <span style={{ color: 'var(--t-faint)' }}>或开通会员处处不限，或看段光影同样解锁；今年的流年本来就能看。</span>
+              那一年的流年四化、宫位联动与运势走向。开通会员处处不限——
+              <span style={{ color: 'var(--t-faint)' }}>或分享一次、看段光影，<b>这张盘</b>的过去与未来年份也全部打开；今年的流年本来就能看。</span>
             </div>
-            <div className="flex gap-2">
-              <button
-                onClick={shareUnlockLiunian}
-                className="flex-1 py-2 rounded-lg text-[11px] font-semibold transition-all"
-                style={{
-                  background: 'var(--vip-grad)',
-                  color: 'white', letterSpacing: '0.08em',
-                  cursor: 'pointer',
-                }}
-              >
-                ✦ 分享解锁 · 全部年份
-              </button>
-              <button
-                onClick={() => openPaySheet('member')}
-                className="flex-1 py-2 rounded-lg text-[11px] font-semibold"
-                style={{
-                  background: 'transparent', cursor: 'pointer',
-                  border: '1px solid rgba(212,168,67,0.5)', color: 'var(--t-gold)',
-                  letterSpacing: '0.08em',
-                }}
-              >
-                ✦ 会员解锁 · 处处不限
-              </button>
-              <button
-                onClick={() => setUnlockAsk(null)}
-                className="px-3 py-2 rounded-lg text-[11px]"
-                style={{
-                  border: '1px solid var(--t-border)', color: 'var(--t-faint)',
-                  background: 'transparent', cursor: 'pointer',
-                }}
-              >
-                先看今年
-              </button>
+            {/* 锁面三层（2026-11-30 拍板，docs/11 §4.1）：会员通栏实底居首；分享与
+                光影两枚同款金边胶囊并列次行，左右按 keyOrder 每盘掷一次（此前光影
+                是底部文字链、先看今年挤在按钮行——两者原位对调）；
+                「先看今年」文字链垫底 */}
+            <button
+              onClick={() => openPaySheet('member')}
+              className="w-full py-2 rounded-lg text-[11px] font-semibold transition-all"
+              style={{
+                background: 'var(--vip-grad)',
+                color: 'white', letterSpacing: '0.08em',
+                cursor: 'pointer',
+              }}
+            >
+              ✦ 会员解锁 · 处处不限
+            </button>
+            <div className="flex gap-2 mt-2">
+              {(keyOrder === 'share_first' ? ['share', 'ad'] : ['ad', 'share']).map((k) => (
+                k === 'share' ? (
+                  <button key="share" onClick={shareUnlockLiunian} className={KEY_PILL_CLS} style={KEY_PILL_STYLE}>
+                    ✦ 分享解锁 · 全部年份
+                  </button>
+                ) : (
+                  <button
+                    key="ad"
+                    onClick={() => {
+                      // 广告钥匙（docs/11 §4.1）：看完记账才解锁——跳 bridge 播放，
+                      // pageshow 回查确认（confirmPendingAdUnlock）后收锁
+                      if (unlockAsk !== null) openAdUnlock('liunian_all', cKey);
+                    }}
+                    className={KEY_PILL_CLS}
+                    style={KEY_PILL_STYLE}
+                  >
+                    ✦ 光影解锁 · 全部年份
+                  </button>
+                )
+              ))}
             </div>
             <div className="mt-2" style={{ textAlign: 'center' }}>
               <button
-                onClick={() => {
-                  // 广告钥匙（docs/11 §4.1）：看完记账才解锁——跳 bridge 播放，
-                  // pageshow 回查确认（confirmPendingAdUnlock）后收锁
-                  if (unlockAsk === null) return;
-                  openAdUnlock('liunian_all', cKey);
-                }}
+                onClick={() => setUnlockAsk(null)}
                 className="text-[11px] underline underline-offset-2"
                 style={{ color: 'var(--t-faint)', background: 'transparent',
                   border: 'none', cursor: 'pointer', padding: '2px 6px' }}
               >
-                或看段光影 · 同样解锁
+                先看今年
               </button>
             </div>
           </motion.div>
