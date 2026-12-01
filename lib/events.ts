@@ -4,7 +4,9 @@
 //
 // 语义：fire-and-forget——失败静默丢（统计容忍丢数，不重试不攒返）；3s 防抖
 // 合并批量（一次起盘的 chart_new + 墙曝光合成一批 POST，省 8/min 组限流额度）；
-// 墙类事件每盘只报一次（模块级 Set 去重，React StrictMode 双跑/组件重挂不重复计）。
+// 墙/锁类事件按次上报（2026-11-30 起）：每盘首条走 reportEventOnce（模块级 Set
+// 去重，React StrictMode 双跑/组件重挂不重复计），其后每次重新弹出由调用方另报
+// 一条 first=false——按 session 统计曝光要取 distinct 或 first=true，不数行数。
 
 import { requestJSON } from '@/lib/ai';
 
@@ -73,12 +75,15 @@ export function reportEvent(kind: ZiweiEventKind, sessionId: string, payload?: u
   enqueue({ session_id: sessionId, kind, payload });
 }
 
-/** 每盘只报一次的事件（chart_new/qna_wall/liunian_wall 的幂等口径） */
-export function reportEventOnce(kind: ZiweiEventKind, sessionId: string, payload?: unknown): void {
+/** 每盘只报一次的事件（chart_new/qna_wall/liunian_wall 的幂等口径）。
+ *  返回本次是否真的入队（false = 本会话已报过、被去重）——墙/锁的按次曝光
+ *  据此分流：首条走这里，其后每次重新弹出另报一条 first=false。 */
+export function reportEventOnce(kind: ZiweiEventKind, sessionId: string, payload?: unknown): boolean {
   const key = `${kind}:${sessionId}`;
-  if (onceDone.has(key)) return;
+  if (onceDone.has(key)) return false;
   onceDone.add(key);
   reportEvent(kind, sessionId, payload);
+  return true;
 }
 
 /** 前端报错（全局 onerror/unhandledrejection 收口；stack 截 512 防超长） */

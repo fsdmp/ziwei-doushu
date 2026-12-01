@@ -15,9 +15,9 @@ import {
   qnaCanAsk, qnaUnlocked, qnaUsed, recordQnaAsk, markQnaUnlocked,
   unlockBy, unlockByShare, isMember, refreshMember,
   openAdUnlock, confirmPendingAdUnlock, sharePanelEnabled, fetchUnlockStatus, watchUnlock,
-  keyOrderVariant,
+  rollKeyOrder, type KeyOrderVariant,
 } from '@/lib/unlock';
-import { reportEventOnce } from '@/lib/events';
+import { reportEventOnce, reportEvent } from '@/lib/events';
 import { saveLastSession, loadLastSession, type LastSession } from '@/lib/ziwei/history';
 import { archiveQDisplay } from '@/lib/ziwei/q-label';
 import { pushShareCard, openSharePanel, openPaySheet, miniToast } from '@/lib/mini-bridge';
@@ -142,6 +142,9 @@ export default function HemingPage() {
   //    不烧额度（对齐 solo「总览免费、追问计数」）；墙时问句挂起不丢，任一钥匙
   //    生效自动续答 ──
   const [walled, setWalled] = useState(false);
+  // 分享/光影两枚胶囊谁在左：墙每次从未出现变为出现时重掷，显示期间不变
+  //（lib/unlock rollKeyOrder；初值只是占位，墙出现前不渲染胶囊）
+  const [keyOrder, setKeyOrder] = useState<KeyOrderVariant>('share_first');
   const [hasPendingAsk, setHasPendingAsk] = useState(false);
   const wallRef = useRef<HTMLDivElement | null>(null);
   const pendingAskRef = useRef<string | null>(null);
@@ -310,9 +313,20 @@ export default function HemingPage() {
     if (!hKey || !qnaCanAsk(hKey)) {
       pendingAskRef.current = q;
       setHasPendingAsk(true);
+      // 墙从未出现变为出现：重掷胶囊左右，并按次上报曝光（2026-11-30，口径同
+      // InsightPanel：首条 reportEventOnce first=true，其后每次重新弹出另报一条
+      // first=false；墙已开着再撞：顺序不动、不重报）
+      if (!walledRef.current) {
+        const order = rollKeyOrder();
+        setKeyOrder(order);
+        if (hKey) {
+          const asked = qnaUsed(hKey);
+          if (!reportEventOnce('qna_wall', hKey, { asked, order, first: true })) {
+            reportEvent('qna_wall', hKey, { asked, order, first: false });
+          }
+        }
+      }
       setWalled(true);
-      // payload 带胶囊左右变体 order，台账按 (uid, chart_key) 关联即得两个位置的转化
-      if (hKey) reportEventOnce('qna_wall', hKey, { asked: qnaUsed(hKey), order: keyOrderVariant('qna_heming', hKey) });
       requestAnimationFrame(() => wallRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
       return;
     }
@@ -419,10 +433,6 @@ export default function HemingPage() {
           : '分析暂时不可用，请重试——此前的解读都还在。'}
     </div>
   );
-
-  // 分享/光影两枚胶囊谁在左：每盘掷一次、恒定（lib/unlock keyOrderVariant）；
-  // 合盘会话 id 在 ref 里，墙只在起盘后出，此时必有值
-  const keyOrder = sessIdRef.current ? keyOrderVariant('qna_heming', sessIdRef.current) : 'share_first';
 
   return (
     <div style={{ minHeight: '100vh', background: 'var(--bg-0)' }}>
@@ -667,7 +677,7 @@ export default function HemingPage() {
                     </p>
                   )}
                   {/* 锁面三层（2026-11-30 拍板，docs/11 §4.1）：会员通栏实底居首；分享与
-                      光影两枚同款金边胶囊并列次行，左右按 keyOrder 每盘掷一次；
+                      光影两枚同款金边胶囊并列次行，左右按 keyOrder 每次弹出重掷；
                       「先不问」文字链垫底 */}
                   <button onClick={() => openPaySheet('member')} style={{
                     display: 'block', width: '100%', padding: '10px', borderRadius: '10px', border: 'none',

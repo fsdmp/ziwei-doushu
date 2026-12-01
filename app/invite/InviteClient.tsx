@@ -26,10 +26,10 @@ import {
   qnaCanAsk, qnaUnlocked, qnaUsed, recordQnaAsk, markQnaUnlocked,
   unlockBy, unlockByShare, isMember, refreshMember,
   openAdUnlock, confirmPendingAdUnlock, sharePanelEnabled, fetchUnlockStatus,
-  keyOrderVariant,
+  rollKeyOrder, type KeyOrderVariant,
 } from '@/lib/unlock';
 import { pushShareCard, openSharePanel, openPaySheet, miniToast } from '@/lib/mini-bridge';
-import { reportEventOnce } from '@/lib/events';
+import { reportEventOnce, reportEvent } from '@/lib/events';
 import { simpleHeming, type SimpleHeming } from '@/lib/ziwei/heming-simple';
 import type { ZiweiChart } from '@/lib/ziwei/types';
 import { useTheme } from '@/components/ThemeProvider';
@@ -112,6 +112,9 @@ export default function InviteClient() {
   const [followUps, setFollowUps] = useState<{ q: string; a: string }[]>([]);
   const [asking, setAsking] = useState(false);
   const [walled, setWalled] = useState(false);
+  // 分享/光影两枚胶囊谁在左：墙每次从未出现变为出现时重掷，显示期间不变
+  //（lib/unlock rollKeyOrder；初值只是占位，墙出现前不渲染胶囊）
+  const [keyOrder, setKeyOrder] = useState<KeyOrderVariant>('share_first');
   const [hasPendingAsk, setHasPendingAsk] = useState(false);
   // 墙条 DOM：撞墙时滚进视野。挂起问题解锁后自动重发——resumeRef 指向每次渲染
   // 的最新续答函数（pageshow 监听只挂一次，直接引用会锁死首帧闭包的 hKey/stage）
@@ -294,9 +297,18 @@ export default function InviteClient() {
       // 撞墙：这一问挂起不丢，任一钥匙（分享/会员/广告）生效后自动重发
       pendingAskRef.current = q;
       setHasPendingAsk(true);
+      // 墙从未出现变为出现：重掷胶囊左右，并按次上报曝光（2026-11-30，口径同
+      // InsightPanel：首条 reportEventOnce first=true，其后每次重新弹出另报一条
+      // first=false；墙已开着再撞：顺序不动、不重报）
+      if (!walledRef.current) {
+        const order = rollKeyOrder();
+        setKeyOrder(order);
+        const asked = qnaUsed(stage.hKey);
+        if (!reportEventOnce('qna_wall', stage.hKey, { asked, order, first: true })) {
+          reportEvent('qna_wall', stage.hKey, { asked, order, first: false });
+        }
+      }
       setWalled(true);
-      // payload 带胶囊左右变体 order，台账按 (uid, chart_key) 关联即得两个位置的转化
-      reportEventOnce('qna_wall', stage.hKey, { asked: qnaUsed(stage.hKey), order: keyOrderVariant('qna_heming', stage.hKey) });
       // 墙条就在输入框上方，滚进视野让用户看到「为什么没动静」
       requestAnimationFrame(() => wallRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
       return;
@@ -388,10 +400,6 @@ export default function InviteClient() {
       }}
     >起一张我自己的盘</button>
   );
-
-  // 分享/光影两枚胶囊谁在左：每盘掷一次、恒定（lib/unlock keyOrderVariant）；
-  // 墙只在结果页出，其余 stage 不渲染墙、兜底值无影响
-  const keyOrder = stage.k === 'result' ? keyOrderVariant('qna_heming', stage.hKey) : 'share_first';
 
   return (
     <div style={{ minHeight: '100vh', background: 'var(--bg-0)' }}>
@@ -654,7 +662,7 @@ export default function InviteClient() {
                         </p>
                       )}
                       {/* 锁面三层（2026-11-30 拍板，docs/11 §4.1）：会员通栏实底居首；分享与
-                          光影两枚同款金边胶囊并列次行，左右按 keyOrder 每盘掷一次；
+                          光影两枚同款金边胶囊并列次行，左右按 keyOrder 每次弹出重掷；
                           「先不问」文字链垫底 */}
                       <button onClick={() => openPaySheet('member')} style={{
                         display: 'block', width: '100%', padding: '10px', borderRadius: '10px', border: 'none',

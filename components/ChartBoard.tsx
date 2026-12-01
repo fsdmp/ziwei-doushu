@@ -7,9 +7,9 @@ import { Solar } from 'lunar-javascript';
 import {
   chartKey, liunianUnlocked, markLiunianUnlocked, unlockByShare,
   isMember, unlockBy, refreshMember, openAdUnlock, confirmPendingAdUnlock,
-  sharePanelEnabled, fetchUnlockStatus, onPageVisible, watchUnlock, keyOrderVariant,
+  sharePanelEnabled, fetchUnlockStatus, onPageVisible, watchUnlock, rollKeyOrder, type KeyOrderVariant,
 } from '@/lib/unlock';
-import { reportEventOnce } from '@/lib/events';
+import { reportEventOnce, reportEvent } from '@/lib/events';
 import { pushShareCard, openPaySheet, openSharePanel, miniToast } from '@/lib/mini-bridge';
 import ShareGuideTip from './ShareGuideTip';
 import PalaceCell from './PalaceCell';
@@ -82,8 +82,9 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
   // 全部年份。解锁按盘 id（起盘 uuid）记本地——重起盘即重新上锁（2026-11-05 拍板），
   // server 只落台账。
   const cKey = useMemo(() => chartKey(chart), [chart]);
-  // 分享/光影两枚胶囊谁在左：每盘掷一次、恒定（lib/unlock keyOrderVariant）
-  const keyOrder = keyOrderVariant('liunian_all', cKey);
+  // 分享/光影两枚胶囊谁在左：锁面每次从未开到开时重掷，开着换年份不动
+  //（lib/unlock rollKeyOrder；初值只是占位，锁面出现前不渲染胶囊）
+  const [keyOrder, setKeyOrder] = useState<KeyOrderVariant>('share_first');
   const [liunianLocked, setLiunianLocked] = useState(() => !liunianUnlocked(cKey));
   // 会员钥匙（docs/11 §5）：member 短路让流年直接放行——落台账 source=member
   //（幂等；首把钥匙 share 先到则不被覆盖）。
@@ -139,10 +140,18 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
 
   const handleYearChange = (year: number) => {
     if (year !== new Date().getFullYear() && liunianLocked) {
+      // 锁面从未开到开：重掷胶囊左右，并按次上报曝光（2026-11-30）。首条走
+      // reportEventOnce（每盘一条，流年漏斗曝光分母的口径不变，payload.first=
+      // true）；其后每次重新打开另报一条 first=false——左右每次重掷，归因要对
+      // 得上「点之前最近一次曝光」的顺序。锁面已开着换年份：顺序不动、不重报
+      if (unlockAsk === null) {
+        const order = rollKeyOrder();
+        setKeyOrder(order);
+        if (!reportEventOnce('liunian_wall', cKey, { year, order, first: true })) {
+          reportEvent('liunian_wall', cKey, { year, order, first: false });
+        }
+      }
       setUnlockAsk(year); // 锁面：拦截切换，弹解锁钩子
-      // 数据事件面（docs/11 §1）：锁面曝光每盘一记，流年漏斗的曝光分母；payload
-      // 带胶囊左右变体 order，台账按 (uid, chart_key) 关联即得两个位置的转化
-      reportEventOnce('liunian_wall', cKey, { year, order: keyOrder });
       return;
     }
     setLiunianYear(year);
@@ -253,7 +262,7 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
               <span style={{ color: 'var(--t-faint)' }}>或分享一次、看段光影，<b>这张盘</b>的过去与未来年份也全部打开；今年的流年本来就能看。</span>
             </div>
             {/* 锁面三层（2026-11-30 拍板，docs/11 §4.1）：会员通栏实底居首；分享与
-                光影两枚同款金边胶囊并列次行，左右按 keyOrder 每盘掷一次（此前光影
+                光影两枚同款金边胶囊并列次行，左右按 keyOrder 每次打开重掷（此前光影
                 是底部文字链、先看今年挤在按钮行——两者原位对调）；
                 「先看今年」文字链垫底 */}
             <button

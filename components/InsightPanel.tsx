@@ -7,7 +7,7 @@ import {
   chartKey, qnaCanAsk, qnaUnlocked, recordQnaAsk, markQnaUnlocked, unlockByShare,
   QNA_FREE_LIMIT, qnaUsed, isMember, unlockBy, refreshMember,
   openAdUnlock, confirmPendingAdUnlock, sharePanelEnabled, fetchUnlockStatus,
-  onPageVisible, watchUnlock, keyOrderVariant,
+  onPageVisible, watchUnlock, rollKeyOrder, type KeyOrderVariant,
 } from '@/lib/unlock';
 import { openPaySheet, openSharePanel, miniToast } from '@/lib/mini-bridge';
 import ShareGuideTip from './ShareGuideTip';
@@ -115,8 +115,9 @@ export default function InsightPanel({ chart, selectedPalace, selectedSiHua, ini
   const [activeTopic, setActiveTopic] = useState<string>('overview');
   // v2 问答限额（docs/09 §4）：每盘免费 5 问，按盘 id（起盘 uuid）记本地；撞墙出「分享解锁」
   const cKey = useMemo(() => chartKey(chart), [chart]);
-  // 分享/光影两枚胶囊谁在左：每盘掷一次、恒定（lib/unlock keyOrderVariant）
-  const keyOrder = keyOrderVariant('qna_extra', cKey);
+  // 分享/光影两枚胶囊谁在左：墙每次从未出现变为出现时重掷，显示期间不变
+  //（lib/unlock rollKeyOrder；初值只是占位，墙出现前不渲染胶囊）
+  const [keyOrder, setKeyOrder] = useState<KeyOrderVariant>('share_first');
   const [walled, setWalled] = useState(false);
   // 墙条 DOM：撞墙时滚进视野（sendMessage 的撞墙分支用）
   const wallRef = useRef<HTMLDivElement | null>(null);
@@ -320,11 +321,20 @@ ${selectedSiHua.starName}化${selectedSiHua.siHua}落在【${palaceName}】，�
       // 这一问挂起不丢：解锁后 resumePendingAsk 自动重发
       pendingAskRef.current = { text, hidden };
       setHasPendingAsk(true);
+      // 墙从未出现变为出现：重掷胶囊左右，并按次上报曝光（2026-11-30）。首条走
+      // reportEventOnce（每盘一条，撞墙率 = qna_wall / interpret_done 的 session
+      // 的分母口径不变，payload.first=true）；其后每次重新弹出另报一条
+      // first=false——左右每次重掷，归因要对得上「点之前最近一次曝光」的顺序。
+      // 墙已开着再撞（输入框还能发）：顺序不动、不重报
+      if (!walledRef.current) {
+        const order = rollKeyOrder();
+        setKeyOrder(order);
+        const asked = qnaUsed(cKey);
+        if (!reportEventOnce('qna_wall', cKey, { asked, order, first: true })) {
+          reportEvent('qna_wall', cKey, { asked, order, first: false });
+        }
+      }
       setWalled(true);
-      // 数据事件面（docs/11 §1）：墙曝光每盘一记（reportEventOnce 幂等），撞墙率
-      // = qna_wall / interpret_done 的 session——转化看台账 qna_extra 行；payload
-      // 带胶囊左右变体 order，台账按 (uid, chart_key) 关联即得两个位置的转化
-      reportEventOnce('qna_wall', cKey, { asked: qnaUsed(cKey), order: keyOrder });
       // 不静默：点了没反应最伤信任——墙条就在输入框上方，滚进视野让用户看到
       // 「为什么没动静」（本页无 toast 基建，滚动是贴现有交互的最小实现）
       requestAnimationFrame(() => wallRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
@@ -530,7 +540,7 @@ ${selectedSiHua.starName}化${selectedSiHua.siHua}落在【${palaceName}】，�
               </div>
             )}
             {/* 锁面三层（2026-11-30 拍板，docs/11 §4.1）：会员通栏实底居首；分享与
-                光影两枚同款金边胶囊并列次行，左右按 keyOrder 每盘掷一次；「先不问」
+                光影两枚同款金边胶囊并列次行，左右按 keyOrder 每次弹出重掷；「先不问」
                 文字链垫底 */}
             <button
               onClick={() => openPaySheet('member')}
