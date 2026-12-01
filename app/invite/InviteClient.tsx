@@ -7,6 +7,8 @@
 // A 侧（?a=1，从回访提示条进入）：JWT 拉双方生辰 → 本地重排双盘 → 简版 + AI 深读。
 // 深读后可追问（快捷问+输入框，2026-11-06 补齐）：吃问答限额但独立分桶（qna_heming，
 // key=本次合盘会话 id）——与 solo 盘问答各限各的互不影响，墙与四把钥匙同款。
+// 计次口径（2026-12-01 产品拍板，与 solo 同一条规则）：每段 AI 解读都计次——
+// AI 深读与追问同闸（此前深读不烧额度）。
 //
 // 容错铁律（§3.4）：邀请过期/已用/查无——降级成「起一张你自己的盘」CTA，永不出错误页。
 
@@ -107,11 +109,14 @@ export default function InviteClient() {
   }, [stage.k]);
 
   // ── 追问（docs/09 §4）：深读后可继续问，吃问答限额但独立分桶（qna_heming，
-  //    key=本次合盘会话 id）——与 solo 盘问答各限各的互不影响 ──
+  //    key=本次合盘会话 id）——与 solo 盘问答各限各的互不影响。2026-12-01 起 AI
+  //    深读也计次、也过墙（每段 AI 解读都计次）──
   const [question, setQuestion] = useState('');
   const [followUps, setFollowUps] = useState<{ q: string; a: string }[]>([]);
   const [asking, setAsking] = useState(false);
   const [walled, setWalled] = useState(false);
+  // 挂起的是深读而非追问（提示文案用）
+  const [pendingFirst, setPendingFirst] = useState(false);
   // 分享/光影两枚胶囊谁在左：墙每次从未出现变为出现时重掷，显示期间不变
   //（lib/unlock rollKeyOrder；初值只是占位，墙出现前不渲染胶囊）
   const [keyOrder, setKeyOrder] = useState<KeyOrderVariant>('share_first');
@@ -266,17 +271,52 @@ export default function InviteClient() {
     }
   };
 
+  /** 撞墙（深读/追问共用）：重掷胶囊左右 + 按次上报曝光 + 出墙 + 滚进视野。
+   *  曝光口径（2026-11-30，同 InsightPanel）：首条 reportEventOnce first=true
+   *  （每盘一条，按 session 计的分母不变），其后每次重新弹出另报一条
+   *  first=false；墙已开着再撞：顺序不动、不重报 */
+  const hitWall = (hKey: string) => {
+    if (!walledRef.current) {
+      const order = rollKeyOrder();
+      setKeyOrder(order);
+      const asked = qnaUsed(hKey);
+      if (!reportEventOnce('qna_wall', hKey, { asked, order, first: true })) {
+        reportEvent('qna_wall', hKey, { asked, order, first: false });
+      }
+    }
+    setWalled(true);
+    requestAnimationFrame(() => wallRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+  };
+
   // ── AI 深读 ──
   const deepRead = async () => {
     if (stage.k !== 'result' || analyzing) return;
+    // 墙闸（2026-12-01：深读与追问同闸）。额度用尽 → 出墙，深读挂起（'' = 深读），
+    // 解锁后 resumePendingAsk 自动开始
+    if (!qnaCanAsk(stage.hKey)) {
+      pendingAskRef.current = '';
+      setPendingFirst(true);
+      setHasPendingAsk(true);
+      hitWall(stage.hKey);
+      return;
+    }
+    // 会员钥匙短路生效的合盘落台账 source=member（归因口径与 solo 一致）
+    if (isMember() && !qnaUnlocked(stage.hKey)) {
+      unlockBy('qna_heming', stage.hKey, 'member');
+    }
     setAnalyzing(true);
     setAnalysisError(false);
+    let counted = false; // 额度计数点 = 首个流式增量（失败/空答不烧额度，可无负担重试）
     try {
       let acc = '';
       const { chartA, chartB } = stage.side === 'b'
         ? { chartA: stage.taChart, chartB: stage.myChart }
         : { chartA: stage.myChart, chartB: stage.taChart };
       await streamAI('/api/v1/ziwei/heming', { chartA, chartB }, (_d, full) => {
+        if (!counted) {
+          counted = true;
+          if (!qnaUnlocked(stage.hKey)) recordQnaAsk(stage.hKey);
+        }
         acc = full;
         setAnalysis(full);
       });
@@ -288,29 +328,18 @@ export default function InviteClient() {
     }
   };
 
-  // ── 追问（深读完成后可用；快捷问与输入框同计 qna_heming 桶的额度，深读本身
-  //    不烧——对齐 solo 页「总览免费、追问计数」的口径）──
+  // ── 追问（深读完成后可用；快捷问与输入框同计 qna_heming 桶的额度——深读本身
+  //    自 2026-12-01 起也计次，与追问同一条规则）──
   const askFollowUp = async (text: string) => {
     const q = text.trim();
     if (!q || askingRef.current || stage.k !== 'result') return;
     if (!qnaCanAsk(stage.hKey)) {
-      // 撞墙：这一问挂起不丢，任一钥匙（分享/会员/广告）生效后自动重发
+      // 撞墙：这一问挂起不丢，任一钥匙（分享/会员/广告）生效后自动重发；输入框
+      // 保留原文。曝光与出墙走 hitWall
       pendingAskRef.current = q;
+      setPendingFirst(false);
       setHasPendingAsk(true);
-      // 墙从未出现变为出现：重掷胶囊左右，并按次上报曝光（2026-11-30，口径同
-      // InsightPanel：首条 reportEventOnce first=true，其后每次重新弹出另报一条
-      // first=false；墙已开着再撞：顺序不动、不重报）
-      if (!walledRef.current) {
-        const order = rollKeyOrder();
-        setKeyOrder(order);
-        const asked = qnaUsed(stage.hKey);
-        if (!reportEventOnce('qna_wall', stage.hKey, { asked, order, first: true })) {
-          reportEvent('qna_wall', stage.hKey, { asked, order, first: false });
-        }
-      }
-      setWalled(true);
-      // 墙条就在输入框上方，滚进视野让用户看到「为什么没动静」
-      requestAnimationFrame(() => wallRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+      hitWall(stage.hKey);
       return;
     }
     // 会员钥匙短路生效的合盘落台账 source=member（归因口径与 solo 一致）
@@ -353,14 +382,17 @@ export default function InviteClient() {
   // 续答：挂起的问题在钥匙生效后自动重发；追问进行中不硬插，短间隔重试到空闲
   const resumePendingAsk = () => {
     const p = pendingAskRef.current;
-    if (!p || stage.k !== 'result' || !qnaCanAsk(stage.hKey)) return;
+    if (p === null || stage.k !== 'result' || !qnaCanAsk(stage.hKey)) return;
     if (askingRef.current) {
       setTimeout(() => resumeRef.current(), 600);
       return;
     }
     pendingAskRef.current = null;
     setHasPendingAsk(false);
-    askFollowUp(p);
+    setPendingFirst(false);
+    setWalled(false);
+    // '' = 挂起的是深读（deepRead 自带 analyzing 守卫）
+    if (p === '') deepRead(); else askFollowUp(p);
   };
   resumeRef.current = resumePendingAsk;
 
@@ -400,6 +432,61 @@ export default function InviteClient() {
       }}
     >起一张我自己的盘</button>
   );
+
+  /** 限额墙（docs/09 §4/§7）：免费额度尽，四把钥匙同款；文案留替代路。深读阶段
+   *  （还没出解读）渲染在深读卡里——2026-12-01 起深读本身也计次、也会撞墙；
+   *  深读完成后渲染在追问区输入框上方。两处互斥，同一时刻只挂一处。 */
+  const renderWall = () => walled ? (
+    <div ref={wallRef} style={{
+      margin: '14px 0 4px', padding: '14px 16px', borderRadius: '12px',
+      background: 'var(--vip-bg)', border: '1px solid var(--vip-bdr)',
+    }}>
+      <p style={{ fontSize: '12px', color: 'var(--tx-1)', lineHeight: 1.8, margin: `0 0 ${hasPendingAsk ? 6 : 12}px`, textAlign: 'left' }}>
+        这次合盘的 {QNA_FREE_LIMIT} 次免费解读已经用完。开通会员处处不限，
+        <span style={{ color: 'var(--tx-3)' }}>或分享一次、看段光影，<b>这次合盘</b>的解读同样不限次数。</span>
+      </p>
+      {hasPendingAsk && (
+        <p style={{ fontSize: '11px', color: 'var(--ac)', opacity: 0.85, margin: '0 0 12px', textAlign: 'left' }}>
+          {pendingFirst ? '✦ 深度合盘已留着，解锁后自动开始' : '✦ 你刚才的问题已留着，解锁后自动接着解读'}
+        </p>
+      )}
+      {/* 锁面三层（2026-11-30 拍板，docs/11 §4.1）：会员通栏实底居首；分享与
+          光影两枚同款金边胶囊并列次行，左右按 keyOrder 每次弹出重掷；
+          「先不问」文字链垫底 */}
+      <button onClick={() => openPaySheet('member')} style={{
+        display: 'block', width: '100%', padding: '10px', borderRadius: '10px', border: 'none',
+        background: 'var(--vip-grad)', color: 'white',
+        fontSize: '12px', fontWeight: 600, letterSpacing: '0.08em', cursor: 'pointer',
+      }}>
+        ✦ 会员解锁 · 处处不限
+      </button>
+      <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
+        {(keyOrder === 'share_first' ? ['share', 'ad'] : ['ad', 'share']).map((k) => (
+          k === 'share' ? (
+            <button key="share" onClick={shareUnlock} style={keyPillStyle}>
+              ✦ 分享解锁 · 本次合盘不限次
+            </button>
+          ) : (
+            <button
+              key="ad"
+              onClick={() => { if (stage.k === 'result') openAdUnlock('qna_heming', stage.hKey); }}
+              style={keyPillStyle}
+            >
+              ✦ 光影解锁 · 本次合盘不限次
+            </button>
+          )
+        ))}
+      </div>
+      <div style={{ display: 'flex', gap: '8px', justifyContent: 'center', marginTop: '10px' }}>
+        <button
+          onClick={() => { pendingAskRef.current = null; setHasPendingAsk(false); setPendingFirst(false); setWalled(false); }}
+          style={{ fontSize: '11px', color: 'var(--tx-3)', background: 'transparent', border: 'none', cursor: 'pointer', padding: '2px 6px', textDecoration: 'underline', textUnderlineOffset: 2 }}
+        >
+          先不问
+        </button>
+      </div>
+    </div>
+  ) : null;
 
   return (
     <div style={{ minHeight: '100vh', background: 'var(--bg-0)' }}>
@@ -570,9 +657,9 @@ export default function InviteClient() {
               )}
             </div>
 
-            {/* AI 深读 */}
+            {/* AI 深读。深读撞墙（2026-12-01 起深读也计次）时深读按钮让位给墙 */}
             <div style={cardStyle}>
-              {!analysis && !analyzing && (
+              {!analysis && !analyzing && !walled && (
                 <div style={{ textAlign: 'center', padding: '12px 0 4px' }}>
                   <p style={{ fontSize: '12px', color: 'var(--tx-3)', marginBottom: '18px', lineHeight: 1.7 }}>
                     想更深入？AI 基于双方命盘细看你们的缘分与相处
@@ -591,6 +678,8 @@ export default function InviteClient() {
                   </button>
                 </div>
               )}
+              {/* 深读撞墙：同一面墙渲染在深读卡里（见 renderWall） */}
+              {!analysis && !analyzing && renderWall()}
               {analyzing && !analysis && (
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px', padding: '24px 0', color: 'var(--tx-3)', fontSize: '13px' }}>
                   <div style={{
@@ -646,58 +735,9 @@ export default function InviteClient() {
                     </div>
                   ))}
 
-                  {/* 限额墙（docs/09 §4/§7）：免费额度尽，四把钥匙同款；文案留替代路 */}
-                  {walled && (
-                    <div ref={wallRef} style={{
-                      margin: '14px 0 4px', padding: '14px 16px', borderRadius: '12px',
-                      background: 'var(--vip-bg)', border: '1px solid var(--vip-bdr)',
-                    }}>
-                      <p style={{ fontSize: '12px', color: 'var(--tx-1)', lineHeight: 1.8, margin: `0 0 ${hasPendingAsk ? 6 : 12}px` }}>
-                        这次合盘的 {QNA_FREE_LIMIT} 次免费追问已经用完。开通会员处处不限，
-                        <span style={{ color: 'var(--tx-3)' }}>或分享一次、看段光影，<b>这次合盘</b>的追问同样不限次数。</span>
-                      </p>
-                      {hasPendingAsk && (
-                        <p style={{ fontSize: '11px', color: 'var(--ac)', opacity: 0.85, margin: '0 0 12px' }}>
-                          ✦ 你刚才的问题已留着，解锁后自动接着解读
-                        </p>
-                      )}
-                      {/* 锁面三层（2026-11-30 拍板，docs/11 §4.1）：会员通栏实底居首；分享与
-                          光影两枚同款金边胶囊并列次行，左右按 keyOrder 每次弹出重掷；
-                          「先不问」文字链垫底 */}
-                      <button onClick={() => openPaySheet('member')} style={{
-                        display: 'block', width: '100%', padding: '10px', borderRadius: '10px', border: 'none',
-                        background: 'var(--vip-grad)', color: 'white',
-                        fontSize: '12px', fontWeight: 600, letterSpacing: '0.08em', cursor: 'pointer',
-                      }}>
-                        ✦ 会员解锁 · 处处不限
-                      </button>
-                      <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
-                        {(keyOrder === 'share_first' ? ['share', 'ad'] : ['ad', 'share']).map((k) => (
-                          k === 'share' ? (
-                            <button key="share" onClick={shareUnlock} style={keyPillStyle}>
-                              ✦ 分享解锁 · 本次合盘不限次
-                            </button>
-                          ) : (
-                            <button
-                              key="ad"
-                              onClick={() => { if (stage.k === 'result') openAdUnlock('qna_heming', stage.hKey); }}
-                              style={keyPillStyle}
-                            >
-                              ✦ 光影解锁 · 本次合盘不限次
-                            </button>
-                          )
-                        ))}
-                      </div>
-                      <div style={{ display: 'flex', gap: '8px', justifyContent: 'center', marginTop: '10px' }}>
-                        <button
-                          onClick={() => { pendingAskRef.current = null; setHasPendingAsk(false); setWalled(false); }}
-                          style={{ fontSize: '11px', color: 'var(--tx-3)', background: 'transparent', border: 'none', cursor: 'pointer', padding: '2px 6px', textDecoration: 'underline', textUnderlineOffset: 2 }}
-                        >
-                          先不问
-                        </button>
-                      </div>
-                    </div>
-                  )}
+                  {/* 限额墙（docs/09 §4/§7）：深读完成后渲染在输入框上方；墙体定义见
+                      renderWall（深读阶段同一面墙渲染在深读卡里） */}
+                  {renderWall()}
 
                   {/* 输入框 + 追问按钮（与 /heming 页同款形态） */}
                   <div style={{ display: 'flex', gap: '8px', marginTop: '12px' }}>

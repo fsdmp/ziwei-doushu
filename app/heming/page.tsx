@@ -138,9 +138,11 @@ export default function HemingPage() {
   const analysisRef = useRef<HTMLDivElement>(null);
 
   // ── 追问墙（2026-11-11 补齐：/heming 与 invite 同接口却从未入桶，是绕开全部
-  //    问答墙的第三条路）。qna_heming 分桶，key=甲盘 sessionId；首轮综合分析
-  //    不烧额度（对齐 solo「总览免费、追问计数」）；墙时问句挂起不丢，任一钥匙
-  //    生效自动续答 ──
+  //    问答墙的第三条路）。qna_heming 分桶，key=甲盘 sessionId。计次口径
+  //    （2026-12-01 产品拍板，与 solo 同一条规则）：**每段 AI 解读都计次**——首轮
+  //    综合分析与追问同计（此前首轮不烧额度）。首轮无需过墙：出了解读后表单即
+  //    收起，再分析只能经「重新合盘」，而它换新会话（额度必满）；墙时问句挂起
+  //    不丢，任一钥匙生效自动续答 ──
   const [walled, setWalled] = useState(false);
   // 分享/光影两枚胶囊谁在左：墙每次从未出现变为出现时重掷，显示期间不变
   //（lib/unlock rollKeyOrder；初值只是占位，墙出现前不渲染胶囊）
@@ -154,6 +156,23 @@ export default function HemingPage() {
   const resumeRef = useRef<() => void>(() => {});
   useEffect(() => { askingRef.current = analyzing; }, [analyzing]);
   useEffect(() => { walledRef.current = walled; }, [walled]);
+
+  /** 撞墙（首轮/追问共用）：重掷胶囊左右 + 按次上报曝光 + 出墙 + 滚进视野。
+   *  曝光口径（2026-11-30，同 InsightPanel）：首条 reportEventOnce first=true
+   *  （每盘一条，按 session 计的分母不变），其后每次重新弹出另报一条
+   *  first=false；墙已开着再撞：顺序不动、不重报 */
+  const hitWall = useCallback((hKey: string) => {
+    if (!walledRef.current) {
+      const order = rollKeyOrder();
+      setKeyOrder(order);
+      const asked = qnaUsed(hKey);
+      if (!reportEventOnce('qna_wall', hKey, { asked, order, first: true })) {
+        reportEvent('qna_wall', hKey, { asked, order, first: false });
+      }
+    }
+    setWalled(true);
+    requestAnimationFrame(() => wallRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+  }, []);
 
   // 钥匙回查三通道（InviteClient 同款）：支付回来刷 member 收墙续答、广告看完
   // 确认记账续答、引导式分享点了「发送给朋友」台账命中续答
@@ -207,6 +226,8 @@ export default function HemingPage() {
       setFormError('请先填写双方完整出生信息');
       return;
     }
+    // 首轮不过墙（追问的墙闸在 askFollowUp）：首轮必是新会话、额度必满——出了解读
+    // 后表单即收起，再分析只能经「重新合盘」，而它清会话 id
     setAnalyzing(true);
     setStream({ q: q ?? '', text: '' });
     setAnalysisError(false);
@@ -262,6 +283,11 @@ export default function HemingPage() {
         touchSession(sid);
       }
 
+      // 会员钥匙短路生效的合盘落台账 source=member（归因口径与 solo 一致；首轮
+      // 也落——每段解读都计次后首轮即首段。unlockBy 自带每盘防重）
+      const hk = cA.sessionId;
+      if (hk && isMember() && !qnaUnlocked(hk)) unlockBy('qna_heming', hk, 'member');
+
       // 历史轮次全量回传（服务端 20 条窗口，与 solo 同口径）：追问的上下文——
       // 此前不带历史，服务端每轮孤立全量重分析，「继续追问」答非所续
       //（2026-11-09 真机反馈）。只传历史不带当前问（服务端把 question 收尾
@@ -270,8 +296,9 @@ export default function HemingPage() {
         { role: 'user' as const, content: r.q || HEMING_DEFAULT_Q },
         { role: 'assistant' as const, content: r.a },
       ]);
-      // 追问记账：首个流式增量到达才计（失败/空答不烧额度）；首轮综合分析不烧
-      let counted = !q;
+      // 记账：首个流式增量到达才计（失败/空答不烧额度）——首轮综合分析与追问
+      // 同计（2026-12-01 每段 AI 解读都计次）
+      let counted = false;
       const acc = await streamAI('/api/v1/ziwei/heming',
         { chartA: cA, chartB: cB, question: q ?? undefined, messages: msgs },
         (_delta, full) => {
@@ -311,30 +338,18 @@ export default function HemingPage() {
     if (!q || askingRef.current) return;
     const hKey = sessIdRef.current;
     if (!hKey || !qnaCanAsk(hKey)) {
+      // 撞墙：问句挂起不丢，输入框保留原文（InviteClient 同款）；曝光与出墙走
+      // hitWall。无会话 id 时（理论上到不了追问区）只出墙不报曝光
       pendingAskRef.current = q;
       setHasPendingAsk(true);
-      // 墙从未出现变为出现：重掷胶囊左右，并按次上报曝光（2026-11-30，口径同
-      // InsightPanel：首条 reportEventOnce first=true，其后每次重新弹出另报一条
-      // first=false；墙已开着再撞：顺序不动、不重报）
-      if (!walledRef.current) {
-        const order = rollKeyOrder();
-        setKeyOrder(order);
-        if (hKey) {
-          const asked = qnaUsed(hKey);
-          if (!reportEventOnce('qna_wall', hKey, { asked, order, first: true })) {
-            reportEvent('qna_wall', hKey, { asked, order, first: false });
-          }
-        }
-      }
-      setWalled(true);
-      requestAnimationFrame(() => wallRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+      if (hKey) hitWall(hKey); else setWalled(true);
       return;
     }
-    // 会员短路生效的合盘落台账 source=member（归因口径与 solo 一致）
-    if (isMember() && !qnaUnlocked(hKey)) unlockBy('qna_heming', hKey, 'member');
+    // 会员短路的台账落账（source=member）在 runAnalysis 定下会话 id 之后统一做
+    //（首轮/追问同处）
     setQuestion('');
     runAnalysis(q);
-  }, [runAnalysis]);
+  }, [runAnalysis, hitWall]);
 
   // 续答：挂起的问题在钥匙生效后自动重发；流式中不硬插，短间隔重试到空闲
   const resumePendingAsk = useCallback(() => {
@@ -394,6 +409,10 @@ export default function HemingPage() {
     pendingAskRef.current = null;
     stopWatchRef.current?.();
     stopWatchRef.current = null;
+    // 会话 id 一并清：「重新合盘」= 新会话新额度（本函数注释一直这么写，但 id
+    // 此前没清——下一次起盘沿用旧 id，额度不重置；首轮计次后更会一轮就撞墙）。
+    // 与 solo「← 重新起盘」同口径（一次起盘一个 uuid）
+    sessIdRef.current = null;
   }, [analyzing]);
 
   const cardStyle = {
@@ -668,8 +687,8 @@ export default function HemingPage() {
                   background: 'var(--vip-bg)', border: '1px solid var(--vip-bdr)',
                 }}>
                   <p style={{ fontSize: '12px', color: 'var(--tx-1)', lineHeight: 1.8, margin: `0 0 ${hasPendingAsk ? 6 : 12}px` }}>
-                    这次合盘的 {QNA_FREE_LIMIT} 次免费追问已经用完。开通会员处处不限，
-                    <span style={{ color: 'var(--tx-3)' }}>或分享一次、看段光影，<b>这次合盘</b>的追问同样不限次数。</span>
+                    这次合盘的 {QNA_FREE_LIMIT} 次免费解读已经用完。开通会员处处不限，
+                    <span style={{ color: 'var(--tx-3)' }}>或分享一次、看段光影，<b>这次合盘</b>的解读同样不限次数。</span>
                   </p>
                   {hasPendingAsk && (
                     <p style={{ fontSize: '11px', color: 'var(--ac)', opacity: 0.85, margin: '0 0 12px' }}>

@@ -248,8 +248,8 @@ ${selectedSiHua.starName}化${selectedSiHua.siHua}落在【${palaceName}】，�
 
   // roundMessages：本轮全量消息（含 hidden 展示标记——存「回到上次」要原样带回，
   // hidden 是纯前端概念，发给服务端的载荷在函数内剥掉，wire format 不变）。
-  // byUser：用户主动问才计免费额度——计数点见 onDelta 首帧。
-  const streamResponse = async (roundMessages: Message[], byUser = false) => {
+  // 每段 AI 解读都计额度——计数点见 onDelta 首帧。
+  const streamResponse = async (roundMessages: Message[]) => {
     let got = '';    // 本轮回答全文（成功时）
     let failMsg = ''; // 本轮失败文案（失败时）
     let counted = false; // 本轮额度是否已计（onDelta 首帧只计一次）
@@ -263,7 +263,7 @@ ${selectedSiHua.starName}化${selectedSiHua.siHua}落在【${palaceName}】，�
       }, (_delta, full) => {
         // 额度计数点 = 首个流式增量到达（服务端已受理并开始回答）：fetch 失败/
         // 限流/空回答的那次不烧额度，用户可无负担重试
-        if (byUser && !counted) {
+        if (!counted) {
           counted = true;
           if (!qnaUnlocked(cKey)) recordQnaAsk(cKey);
         }
@@ -311,12 +311,15 @@ ${selectedSiHua.starName}化${selectedSiHua.siHua}落在【${palaceName}】，�
     }
   };
 
-  // byUser：用户主动提问（主题按钮/输入框）才计入免费额度——mount 总览、选宫、
-  // 选四化的自动注入是体验钩子不烧额度（docs/09 §4 的「问」对应用户的问）。
-  // hidden 只管气泡展示：主题按钮 hidden=true 复用隐藏用户气泡，但它是用户动作。
-  const sendMessage = (text: string, hidden = false, byUser = false) => {
+  // 计次与墙的口径（2026-12-01 产品拍板）：面板里**每一段 AI 解读**都算一次——
+  // mount 总览、选宫、选四化、主题按钮、输入框提问一视同仁，都受 3 次额度与墙
+  // 约束。此前只有用户主动问才计、总览与宫位/四化注入不烧额度：用户实际拿到
+  // 4 段解读（总览 + 3 次追问）才见墙，与墙上「3 次免费解读」对不上；且墙出来
+  // 后点宫位照样无限出解读，等于绕过问答墙。
+  // hidden 只管气泡展示：主题按钮 hidden=true 复用隐藏用户气泡。
+  const sendMessage = (text: string, hidden = false) => {
     if (!text.trim() || loadingRef.current) return;
-    if (byUser && !qnaCanAsk(cKey)) {
+    if (!qnaCanAsk(cKey)) {
       // 撞墙：免费额度用完且未分享解锁——出墙（合规：留替代路，不说「仅限分享」）。
       // 这一问挂起不丢：解锁后 resumePendingAsk 自动重发
       pendingAskRef.current = { text, hidden };
@@ -342,7 +345,7 @@ ${selectedSiHua.starName}化${selectedSiHua.siHua}落在【${palaceName}】，�
     }
     // 会员钥匙（docs/11 §5）：member 短路生效的问答盘落台账 source=member
     //（每盘一锁幂等，归因「会员免掉多少分享解锁」）
-    if (byUser && isMember() && !qnaUnlocked(cKey)) {
+    if (isMember() && !qnaUnlocked(cKey)) {
       unlockBy('qna_extra', cKey, 'member');
     }
     loadingRef.current = true;
@@ -354,7 +357,7 @@ ${selectedSiHua.starName}化${selectedSiHua.siHua}落在【${palaceName}】，�
 
     setMessages(prev => [...prev, userMsg]);
     setInput('');
-    streamResponse(roundMessages, byUser);
+    streamResponse(roundMessages);
   };
 
   // 续答：挂起的问题在钥匙生效后自动重发。流式中（选宫等自动注入还在跑）
@@ -368,7 +371,7 @@ ${selectedSiHua.starName}化${selectedSiHua.siHua}落在【${palaceName}】，�
     }
     pendingAskRef.current = null;
     setHasPendingAsk(false);
-    sendMessage(p.text, p.hidden, true);
+    sendMessage(p.text, p.hidden);
   };
   resumeRef.current = resumePendingAsk;
 
@@ -404,11 +407,11 @@ ${selectedSiHua.starName}化${selectedSiHua.siHua}落在【${palaceName}】，�
   const handleTopicClick = (topicKey: string) => {
     if (loadingRef.current) return;
     setActiveTopic(topicKey);
-    sendMessage(TOPIC_PROMPTS[topicKey], true, true);
+    sendMessage(TOPIC_PROMPTS[topicKey], true);
   };
 
   const handleSend = () => {
-    sendMessage(input, false, true);
+    sendMessage(input);
   };
 
   return (

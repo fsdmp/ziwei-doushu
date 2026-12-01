@@ -57,7 +57,9 @@ export function qnaUsed(key: string): number {
   try { return Number(localStorage.getItem(qnaUsedKey(key)) || '0'); } catch { return 0; }
 }
 
-/** 记一次提问（用户主动问才调：主题按钮/输入框；系统自动注入不计） */
+/** 记一次 AI 解读的首帧到达。三处（solo 面板、合盘页、邀请页）每段解读都记——
+ *  总览/选宫/选四化/首轮合盘分析/邀请深读/追问一视同仁（2026-12-01 产品拍板：
+ *  只要有 AI 解析就计次）。 */
 export function recordQnaAsk(key: string): void {
   try { localStorage.setItem(qnaUsedKey(key), String(qnaUsed(key) + 1)); } catch { /* 存不进=不限，可接受 */ }
 }
